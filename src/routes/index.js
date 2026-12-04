@@ -61,6 +61,7 @@ router.get('/invoices/next-number', invoices.nextNumber);
 router.post('/invoices', validate(v.invoice), invoices.create);
 router.get('/invoices/:id', invoices.get);
 router.put('/invoices/:id', validate(v.invoiceUpdate), invoices.update);
+router.delete("/invoices/:id", invoices.remove)
 router.get('/invoices/:id/pdf', invoices.pdf);
 router.post('/invoices/:id/send', invoices.send);
 

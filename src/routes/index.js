@@ -17,9 +17,9 @@ const logos = uploader('logos');
 const logoFields = logos.fields([{ name: 'logo', maxCount: 1 }, { name: 'favicon', maxCount: 1 }]);
 
 // ---------- Login / Lost your password? (public) ----------
+
 router.post('/auth/login', validate(v.login), authC.login);
 router.post('/auth/verify-otp', validate(v.verifyOtp), authC.verifyOtp);
-router.post('/auth/resend-otp', validate(v.resendOtp), authC.resendOtp);
 router.post('/auth/forgot-password', validate(v.forgot), authC.forgotPassword);
 router.post('/auth/reset-password', validate(v.reset), authC.resetPassword);
 
@@ -29,6 +29,12 @@ router.use(auth);
 // header (name / photo) + Profile page
 router.get('/auth/me', authC.me);
 router.post('/auth/logout', authC.logout);
+
+router.post('/auth/2fa/setup', authC.setup2fa);
+router.post('/auth/2fa/enable', authC.enable2fa);
+router.post('/auth/2fa/disable', authC.disable2fa);
+
+
 router.put('/profile', userPhoto.single('photo'), validate(v.profile), authC.updateProfile);
 router.get('/locales', settings.locales);
 
@@ -40,6 +46,10 @@ router.get('/dashboard', dash.get);
 router.get('/list/:module', listing.list);
 router.get('/list/:module/filters', listing.filters);
 router.get('/list/:module/export', listing.export);
+
+router.post('/list/:module/export/otp', listing.sendExportOtp);
+router.post('/clients/export/otp', listing.use('clients'), listing.sendExportOtp);
+router.post('/invoices/export/otp', listing.use('invoices'), listing.sendExportOtp);
 
 // Clients
 router.get('/clients', listing.use('clients'), listing.list);

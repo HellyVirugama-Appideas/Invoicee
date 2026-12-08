@@ -14,19 +14,14 @@ const ASSETS = path.join(ROOT, 'assets'); // copy logo1.png, Stamp_Sign.png, Chi
 const UPLOADS = path.join(ROOT, 'uploads');
 
 // Fixed texts that were hard-coded in the PHP template
-const COMPANY_TAX_LINE = 'GSTIN : 24AARCA2568B1ZS';
 const COMPANY_NOTE = 'Export Under LUT without payment of Intergated Tax (IGST)';
 
 const NAVY = '#2e3e4e';
-const GREEN = '#82b440';
-const RED = '#cc0000';
 const ROW_BG = '#f1f1f1';
-const STATUS = ['Unpaid', 'Partially Paid', 'Paid', 'Overdue'];
 
 /* ====================================================================
  * LOGO HELPERS
  * ==================================================================== */
-
 const SUPPORTED_IMG = ['.png', '.jpg', '.jpeg'];
 
 // Uploaded logos can live in different folders depending on how the upload middleware is set up.
@@ -122,7 +117,6 @@ async function invoicePdf(invoice, totals) {
   const fmt = (n) => S.formatAmount(n, settings);
   const c = client || {};
   const s = settings || {};
-  const showStatus = invoiceSettings ? ['1', 1, true, 'true'].includes(invoiceSettings.show_status) : true;
 
   const doc = new PDFDocument({ size: 'A4', margin: 40 });
   const chunks = [];
@@ -168,7 +162,7 @@ async function invoicePdf(invoice, totals) {
   const GAP = 4;                           // space between label and value
   const LABEL_W = 135;                     // labels (bold)
   const LABEL_X = VALUE_X - GAP - LABEL_W; // 351
-  
+
   const detail = (label, value) => {
     const val = String(value ?? 'N/A');
 
@@ -204,7 +198,7 @@ async function invoicePdf(invoice, totals) {
   if (line1) doc.text(line1, L, doc.y, { width: colW });
   if (line2) doc.text(line2, L, doc.y, { width: colW });
   if (s.phone) doc.text(`Phone: ${s.phone}`, L, doc.y, { width: colW });
-  doc.font('Helvetica-Bold').text(COMPANY_TAX_LINE, L, doc.y, { width: colW });
+  if (s.gst_number) doc.font('Helvetica-Bold').text(`GSTIN : ${s.gst_number}`, L, doc.y, { width: colW });
   doc.font('Helvetica').text(COMPANY_NOTE, L, doc.y, { width: colW });
   const leftEnd = doc.y;
 
@@ -247,20 +241,9 @@ async function invoicePdf(invoice, totals) {
   doc.y = ty + 16;
 
   // ---------- status stamp (left) + currency / total / total in word (right) ----------
+  // ---------- currency / total / total in word (right) ----------
   ensure(90);
   const sy = doc.y;
-  let statusBottom = sy;
-  if (showStatus) {
-    const paid = Number(invoice.status) === 2;
-    const color = paid ? GREEN : RED;
-    const label = String(STATUS[invoice.status] || '').toUpperCase();
-    const bh = paid ? 32 : 28;
-    doc.rect(L + 20, sy + 6, 170, bh).lineWidth(1).strokeColor(color).stroke();
-    doc.font('Helvetica').fontSize(paid ? 16 : 13).fillColor(color)
-      .text(label, L + 20, sy + 6 + (bh - (paid ? 16 : 13)) / 2 - 1, { width: 170, align: 'center' });
-    doc.fillColor('#000');
-    statusBottom = sy + 6 + bh;
-  }
   let ry2 = sy;
   const row = (label, value) => {
     doc.font('Helvetica-Bold').fontSize(9).text(label, 300, ry2, { width: 120, align: 'right' });
@@ -270,7 +253,7 @@ async function invoicePdf(invoice, totals) {
   row('Currency', invoice.currency || '');
   row('Total', fmt(totals.grandTotal));
   row('Total in word', numberToWords(totals.grandTotal));
-  doc.y = Math.max(statusBottom, ry2) + 14;
+  doc.y = ry2 + 14;
 
   // ---------- footer: bank details | common seal | authorized signatory ----------
   // PHP showed `terms` as "Bank Details". If the invoice has its own bank_details field, that is used first.

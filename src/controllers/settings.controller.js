@@ -82,11 +82,13 @@ function singleton(Model, fields, { fileFields = {}, prepare, present = (d) => d
 
 exports.company = singleton(
   M.Setting,
-  ['name', 'contact', 'email', 'phone', 'address1', 'address2', 'city', 'state', 'postal_code', 'country', 'vat', 'website', 'date_format', 'thousand_separator', 'decimal_separator', 'decimals'],
+  ['name', 'contact', 'email', 'phone', 'address1', 'address2', 'city', 'state', 'postal_code', 'country', 'vat', 'gst_number', 'tan_number', 'website', 'date_format', 'thousand_separator', 'decimal_separator', 'decimals'],
   {
     fileFields: { logo: 'logos', favicon: 'logos' },
 
     prepare: (d, existing) => {
+      if (d.gst_number !== undefined) d.gst_number = String(d.gst_number).trim().toUpperCase();
+      if (d.tan_number !== undefined) d.tan_number = String(d.tan_number).trim().toUpperCase();
       if (!d.date_format) delete d.date_format; // blank keeps the old value
       else d.date_format = normalizeDateFormat(d.date_format);
 

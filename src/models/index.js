@@ -1,149 +1,308 @@
+'use strict';
+
 const { makeSchema, mongoose } = require('./_base');
 const { appUrl } = require('../config/env');
+
 const { Schema } = mongoose;
+const ObjectId = Schema.Types.ObjectId;
 
-const S = String, N = Number, B = Boolean, D = Date;
-const OID = Schema.Types.ObjectId;
-const str = { type: S, default: '', trim: true };
+/* ====================================================================
+ * HELPERS
+ * ==================================================================== */
 
-// virtual relations must exist BEFORE the model is compiled, otherwise populate() ignores them
-const rel = (ref, localField) => ({ ref, localField, foreignField: '_id', justOne: true });
-const VIRT = {
-  Invoice: { client: rel('Client', 'client_id') },
-  Payment: { invoice: rel('Invoice', 'invoice_id') },
+/** Optional trimmed text field that defaults to an empty string. */
+const text = () => ({ type: String, default: '', trim: true });
+
+/**
+ * Virtual relation (so `.populate('client')` works).
+ * These must be registered BEFORE the model is compiled, otherwise populate() ignores them.
+ */
+const relation = (ref, localField) => ({ ref, localField, foreignField: '_id', justOne: true });
+
+const VIRTUALS = {
+  Invoice: { client: relation('Client', 'client_id') },
+  Payment: { invoice: relation('Invoice', 'invoice_id') },
 };
-// public URL of an uploaded file (stored value is only the file name)
-const fileUrl = (folder, field) => function () { return this[field] ? `${appUrl}/uploads/${folder}/${this[field]}` : null; };
 
-const model = (name, def, { files = {}, ...opts } = {}) => {
+/** Public URL of an uploaded file (only the file name is stored in the DB). */
+const fileUrl = (folder, field) =>
+  function getFileUrl() {
+    return this[field] ? `${appUrl}/uploads/${folder}/${this[field]}` : null;
+  };
+
+/**
+ * Creates (or re-uses) a model.
+ *  - definition : schema definition
+ *  - options.files : { field: uploadFolder }  -> adds a `<field>_url` virtual
+ *  - other options are passed to makeSchema()
+ */
+function model(name, definition, { files = {}, ...schemaOptions } = {}) {
   if (mongoose.models[name]) return mongoose.models[name];
-  const schema = makeSchema(def, opts);
-  Object.entries(VIRT[name] || {}).forEach(([k, v]) => schema.virtual(k, v));
-  Object.entries(files).forEach(([field, folder]) => schema.virtual(`${field}_url`).get(fileUrl(folder, field)));
-  return mongoose.model(name, schema);
-};
 
-// ---------- Auth ----------
-const User = model('User', {
-  name: { type: S, required: true, trim: true },
-  email: { type: S, required: true, unique: true, lowercase: true, trim: true },
-  username: { type: S, required: true, unique: true, trim: true },
-  phone: { type: S, default: '' },
-  password: { type: S, required: true, select: false },
-  photo: { type: S, default: null },
-}, { files: { photo: 'users' } });
+  const schema = makeSchema(definition, schemaOptions);
+
+  Object.entries(VIRTUALS[name] || {}).forEach(([path, options]) => schema.virtual(path, options));
+  Object.entries(files).forEach(([field, folder]) => schema.virtual(`${field}_url`).get(fileUrl(folder, field)));
+
+  return mongoose.model(name, schema);
+}
+
+/* ====================================================================
+ * AUTH
+ * ==================================================================== */
+
+const User = model(
+  'User',
+  {
+    name: { type: String, required: true, trim: true },
+    email: { type: String, required: true, unique: true, lowercase: true, trim: true },
+    username: { type: String, required: true, unique: true, trim: true },
+    phone: { type: String, default: '' },
+    password: { type: String, required: true, select: false },
+    photo: { type: String, default: null },
+
+    // Google Authenticator (TOTP)
+    totp_enabled: { type: Boolean, default: false },
+    totp_secret: { type: String, select: false },      // saved secret (encrypted)
+    totp_temp_secret: { type: String, select: false }, // only while the setup is not confirmed yet
+  },
+  { files: { photo: 'users' } }
+);
 
 const PasswordReset = model('PasswordReset', {
-  email: { type: S, index: true },
-  token: { type: S, index: true },
-  expires_at: { type: D, index: { expires: 0 } },
+  email: { type: String, index: true },
+  token: { type: String, index: true },
+  expires_at: { type: Date, index: { expires: 0 } },
 });
 
-// Login OTP: ek user ka ek hi active code (hash me store hota hai, plain code kabhi DB me nahi)
+// Login step 2: one active record per user.
+// Used to count wrong Google Authenticator attempts and to expire the "enter your code" step.
 const OtpCode = model('OtpCode', {
-  user_id: { type: OID, ref: 'User', required: true, unique: true },
-  code_hash: { type: S, required: true },
-  attempts: { type: N, default: 0 },
-  sent_at: { type: D, default: Date.now },
-  expires_at: { type: D, index: { expires: 0 } },
+  user_id: { type: ObjectId, ref: 'User', required: true, unique: true },
+  code_hash: { type: String, required: true },
+  attempts: { type: Number, default: 0 },
+  sent_at: { type: Date, default: Date.now },
+  expires_at: { type: Date, index: { expires: 0 } },
 });
 
-// Logout ke baad token yahan aa jata hai (token ka hash, plain token nahi). Token ki expiry par record khud delete ho jata hai.
+// After logout the token (its hash, never the plain token) is stored here.
+// The record deletes itself when the token expires.
 const RevokedToken = model('RevokedToken', {
-  token_hash: { type: S, required: true, unique: true },
-  user_id: { type: OID, ref: 'User' },
-  expires_at: { type: D, index: { expires: 0 } },
+  token_hash: { type: String, required: true, unique: true },
+  user_id: { type: ObjectId, ref: 'User' },
+  expires_at: { type: Date, index: { expires: 0 } },
 });
 
-// ---------- Clients ----------
-const Client = model('Client', {
-  client_no: { type: S, required: true, unique: true },
-  name: { type: S, required: true, trim: true },
-  email: { type: S, required: true, lowercase: true, trim: true, index: true },
-  address1: str, address2: str, city: str, state: str, postal_code: str, country: str,
-  phone: str, mobile: str, vat: str, website: str, company_name: str, notes: str, photo: str,
-}, { files: { photo: 'clients' } });
+/* ====================================================================
+ * CLIENTS
+ * ==================================================================== */
 
-// ---------- Settings ----------
-const TaxSetting = model('TaxSetting', { name: { type: S, required: true, trim: true }, value: { type: N, required: true, default: 0 }, selected: { type: B, default: false } });
+const Client = model(
+  'Client',
+  {
+    client_no: { type: String, required: true, unique: true },
+    name: { type: String, required: true, trim: true },
+    email: { type: String, required: true, lowercase: true, trim: true, index: true },
+    address1: text(),
+    address2: text(),
+    city: text(),
+    state: text(),
+    postal_code: text(),
+    country: text(),
+    phone: text(),
+    mobile: text(),
+    vat: text(),
+    tax_number: text(),
+    website: text(),
+    company_name: text(),
+    notes: text(),
+    photo: text(),
+  },
+  { files: { photo: 'clients' } }
+);
+
+/* ====================================================================
+ * SETTINGS
+ * ==================================================================== */
+
+const TaxSetting = model('TaxSetting', {
+  name: { type: String, required: true, trim: true },
+  value: { type: Number, required: true, default: 0 },
+  selected: { type: Boolean, default: false },
+});
 
 const Currency = model('Currency', {
-  name: { type: S, required: true, trim: true }, code: { type: S, required: true, index: true, uppercase: true, trim: true }, symbol: { type: S, required: true },
-  exchange_rate: { type: N, default: 1 }, active: { type: B, default: false }, default_currency: { type: B, default: false },
+  name: { type: String, required: true, trim: true },
+  code: { type: String, required: true, index: true, uppercase: true, trim: true },
+  symbol: { type: String, required: true },
+  exchange_rate: { type: Number, default: 1 },
+  active: { type: Boolean, default: false },
+  default_currency: { type: Boolean, default: false },
 });
 
-const Template = model('Template', { name: { type: S, required: true, unique: true }, subject: str, body: str }); // name: invoice | estimate
+// name: invoice | estimate
+const Template = model('Template', {
+  name: { type: String, required: true, unique: true },
+  subject: text(),
+  body: text(),
+});
 
-const Setting = model('Setting', {
-  name: str, contact: str, email: str, phone: str, address1: str, address2: str, city: str, state: str, postal_code: str,
-  country: str, vat: str, website: str, logo: str, favicon: str,
-  date_format: { type: S, default: 'dd-mm-yyyy' },
-  thousand_separator: { type: S, default: ',' },
-  decimal_separator: { type: S, default: '.' },
-  decimals: { type: N, default: 2 },
-}, { files: { logo: 'logos', favicon: 'logos' } });
+const Setting = model(
+  'Setting',
+  {
+    name: text(),
+    contact: text(),
+    email: text(),
+    phone: text(),
+    address1: text(),
+    address2: text(),
+    city: text(),
+    state: text(),
+    postal_code: text(),
+    country: text(),
+    vat: text(),
+    website: text(),
+    logo: text(),
+    favicon: text(),
+    date_format: { type: String, default: 'dd-mm-yyyy' },
+    thousand_separator: { type: String, default: ',' },
+    decimal_separator: { type: String, default: '.' },
+    decimals: { type: Number, default: 2 },
+    vat: text(),
+    gst_number: text(),
+    tan_number: text(),
+  },
+  { files: { logo: 'logos', favicon: 'logos' } }
+);
 
-const InvoiceSetting = model('InvoiceSetting', {
-  start_number: { type: N, default: 1 }, terms: str, due_days: { type: N, default: 30 }, logo: str,
-  show_status: { type: S, enum: ['0', '1'], default: '1' },
-}, { files: { logo: 'logos' } });
+const InvoiceSetting = model(
+  'InvoiceSetting',
+  {
+    start_number: { type: Number, default: 1 },
+    terms: text(),
+    due_days: { type: Number, default: 30 },
+    logo: text(),
+    show_status: { type: String, enum: ['0', '1'], default: '1' },
+  },
+  { files: { logo: 'logos' } }
+);
 
 const EmailSetting = model('EmailSetting', {
-  protocol: { type: S, enum: ['smtp', 'mailgun', 'mandrill'], default: 'smtp' },
-  smtp_host: str, smtp_username: str, smtp_password: str, smtp_port: str,
-  mailgun_domain: str, mailgun_secret: str, mandrill_secret: str,
-  from_name: str, from_email: str,
+  protocol: { type: String, enum: ['smtp', 'mailgun', 'mandrill'], default: 'smtp' },
+  smtp_host: text(),
+  smtp_username: text(),
+  smtp_password: text(),
+  smtp_port: text(),
+  mailgun_domain: text(),
+  mailgun_secret: text(),
+  mandrill_secret: text(),
+  from_name: text(),
+  from_email: text(),
 });
 
-const NumberSetting = model('NumberSetting', { client_number: str, invoice_number: str, estimate_number: str });
+const NumberSetting = model('NumberSetting', {
+  client_number: text(),
+  invoice_number: text(),
+  estimate_number: text(),
+});
 
-// language dropdown in the header
+// Language dropdown in the header
 const Locale = model('Locale', {
-  locale_name: S, short_name: { type: S, unique: true }, flag: str,
-  default: { type: S, enum: ['0', '1'], default: '0' }, status: { type: N, default: 0 },
+  locale_name: String,
+  short_name: { type: String, unique: true },
+  flag: text(),
+  default: { type: String, enum: ['0', '1'], default: '0' },
+  status: { type: Number, default: 0 },
 });
 
-// ---------- Invoices ----------
+/* ====================================================================
+ * INVOICES
+ * ==================================================================== */
+
 const lineItem = new Schema(
   {
-    item_name: { type: S, required: true },
-    item_description: { type: S, default: '' },
-    quantity: { type: N, default: 1 },
-    price: { type: N, default: 0 },
-    tax_id: { type: OID, ref: 'TaxSetting', default: null },
-    item_order: { type: N, default: 0 },
+    item_name: { type: String, required: true },
+    item_description: { type: String, default: '' },
+    quantity: { type: Number, default: 1 },
+    price: { type: Number, default: 0 },
+    tax_id: { type: ObjectId, ref: 'TaxSetting', default: null },
+    item_order: { type: Number, default: 0 },
   },
   { timestamps: true }
 );
-lineItem.set('toJSON', { virtuals: false, versionKey: false, transform: (d, r) => { r.id = String(r._id); r.uuid = String(r._id); return r; } });
 
-// status: 0 unpaid, 1 partially_paid, 2 paid, 3 overdue  (always calculated, never typed in by the user)
+lineItem.set('toJSON', {
+  virtuals: false,
+  versionKey: false,
+  transform: (doc, ret) => {
+    ret.id = String(ret._id);
+    ret.uuid = String(ret._id);
+    return ret;
+  },
+});
+
+// status: 0 unpaid, 1 partially_paid, 2 paid, 3 overdue (always calculated, never typed in by the user)
 const Invoice = model('Invoice', {
-  client_id: { type: OID, ref: 'Client', required: true, index: true },
-  number: { type: S, required: true, unique: true },
-  invoice_date: { type: D, required: true },
-  due_date: { type: D },
-  status: { type: N, default: 0, index: true },
-  currency_id: { type: OID, ref: 'Currency', index: true }, // Settings > Currency se select hui currency ki id
-  currency: str,                                              // purane invoices ka currency code (sirf fallback)
-  reverse_charge: { type: S, enum: ['Yes', 'No'], default: 'No' },
-  original: { type: S, enum: ['Yes', 'No'], default: 'No' },   // "Original for recipient"
-  duplicate: { type: S, enum: ['Yes', 'No'], default: 'No' },  // "Duplicate for Supplier"
-  discount: { type: N, default: 0 },
-  discount_mode: { type: S, enum: ['0', '1'], default: '1' },   // 1 = percent, 0 = fixed amount
-  terms: str, notes: str, bank_details: str,
+  client_id: { type: ObjectId, ref: 'Client', required: true, index: true },
+  number: { type: String, required: true, unique: true },
+  invoice_date: { type: Date, required: true },
+  due_date: { type: Date },
+  status: { type: Number, default: 0, index: true },
+
+  currency_id: { type: ObjectId, ref: 'Currency', index: true }, // id of the currency selected in Settings > Currency
+  currency: text(),                                              // old invoices: currency code (fallback only)
+
+  reverse_charge: { type: String, enum: ['Yes', 'No'], default: 'No' },
+  original: { type: String, enum: ['Yes', 'No'], default: 'No' },  // "Original for recipient"
+  duplicate: { type: String, enum: ['Yes', 'No'], default: 'No' }, // "Duplicate for Supplier"
+
+  discount: { type: Number, default: 0 },
+  discount_mode: { type: String, enum: ['0', '1'], default: '1' }, // 1 = percent, 0 = fixed amount
+
+  terms: text(),
+  notes: text(),
+  bank_details: text(),
   items: [lineItem],
 });
 
 // Payments are only used to work out Paid / Amount Due / status of an invoice (no payment screen in the frontend)
 const Payment = model('Payment', {
-  invoice_id: { type: OID, ref: 'Invoice', required: true, index: true },
-  payment_date: { type: D, required: true },
-  amount: { type: N, required: true, min: 0 },
-  notes: str,
+  invoice_id: { type: ObjectId, ref: 'Invoice', required: true, index: true },
+  payment_date: { type: Date, required: true },
+  amount: { type: Number, required: true, min: 0 },
+  notes: text(),
 });
 
+// Export OTP: one active code per user (hash only, the plain code is never saved)
+const ExportOtp = model('ExportOtp', {
+  user_id: { type: ObjectId, ref: 'User', required: true, unique: true },
+  module: { type: String, required: true },
+  code_hash: { type: String, required: true },
+  attempts: { type: Number, default: 0 },
+  sent_at: { type: Date, default: Date.now },
+  expires_at: { type: Date, index: { expires: 0 } },
+});
+
+/* ====================================================================
+ * EXPORTS
+ * ==================================================================== */
+
 module.exports = {
-  mongoose, User, PasswordReset, OtpCode, RevokedToken, Client, TaxSetting, Currency, Template, Setting, InvoiceSetting, EmailSetting,
-  NumberSetting, Locale, Invoice, Payment,
+  mongoose,
+  User,
+  PasswordReset,
+  OtpCode,
+  RevokedToken,
+  Client,
+  TaxSetting,
+  Currency,
+  Template,
+  Setting,
+  InvoiceSetting,
+  EmailSetting,
+  NumberSetting,
+  Locale,
+  Invoice,
+  Payment,
+  ExportOtp
 };

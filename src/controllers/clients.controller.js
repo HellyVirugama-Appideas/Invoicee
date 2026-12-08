@@ -9,7 +9,9 @@ const { previewClientNumber, currencyMap, currencyOf } = require('../services/se
 const totals = require('../services/totals');
 const { currencyFilter } = require('./invoices.controller');
 
-const FIELDS = ['client_no', 'name', 'company_name', 'email', 'mobile', 'website', 'vat', 'country', 'address1', 'address2', 'notes'];
+// const FIELDS = ['client_no', 'name', 'company_name', 'email', 'mobile', 'website', 'vat', 'country', 'address1', 'address2', 'notes'];
+
+const FIELDS = ['client_no', 'name', 'company_name', 'email', 'mobile', 'website', 'vat', 'tax_number', 'city', "state", 'country', 'address1', 'address2', 'notes'];
 
 /* ====================================================================
  * HELPERS
